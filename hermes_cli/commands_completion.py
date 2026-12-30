@@ -240,6 +240,18 @@ def _name_key(text: str) -> str:
     return unicodedata.normalize("NFC", text).lower()
 
 
+@functools.lru_cache(maxsize=1)
+def _project_folders(files: tuple[str, ...]) -> frozenset[str]:
+    """Reuse the ignore-aware file scan and derive its folders once per file list."""
+    folders: set[str] = set()
+    for path in files:
+        parent = os.path.dirname(path)
+        while parent and parent != os.curdir and parent not in folders:
+            folders.add(parent)
+            parent = os.path.dirname(parent)
+    return frozenset(folders)
+
+
 def _score_path(filepath: str, query: str) -> int:
     """Score a file path against a fuzzy query. Higher = better; 0 = no match; 1 = empty query."""
     if not query:
@@ -356,7 +368,7 @@ class SlashCommandCompleter(Completer):
         return word if word.startswith("@") else None
 
     def _context_completions(self, word: str, limit: int = 30):
-        """@ completions: static refs, ``@file:``/``@folder:`` paths, else fuzzy project files."""
+        """@ completions: static refs, ``@file:``/``@folder:`` paths, else fuzzy project paths."""
         lowered = word.lower()
         for candidate, meta in _STATIC_CONTEXT_REFS:
             if candidate.startswith(lowered) and candidate != lowered:
@@ -406,20 +418,23 @@ class SlashCommandCompleter(Completer):
         return files
 
     def _fuzzy_file_completions(self, word: str, query: str, limit: int = 20):
-        """Fuzzy file completions for bare @query (no query = recently modified files)."""
+        """Fuzzy file and folder completions for bare @query (no query = recently modified files)."""
         files = self._get_project_files()
+        folders = _project_folders(tuple(files)) if query else frozenset()
         if query:
             scored = sorted(
-                ((s, fp) for fp in files if (s := _score_path(fp, query)) > 0),
+                ((s, fp) for fp in chain(files, folders) if (s := _score_path(fp, query)) > 0),
                 key=lambda x: (-x[0], x[1]))
             files = [fp for _, fp in scored]
         for fp in files[:limit]:
-            is_dir = fp.endswith("/")
-            meta = "dir" if is_dir else _file_size_label(os.path.join(os.getcwd(), fp))
+            name = os.path.basename(fp)
+            if fp in folders:
+                yield _completion(f"@folder:{fp}/", word, f"{name}/", f"{fp}/  dir")
+                continue
+            meta = _file_size_label(os.path.join(os.getcwd(), fp))
             if query:
                 meta = f"{fp}  {meta}" if meta else fp
-            yield _completion(
-                f"@{'folder' if is_dir else 'file'}:{fp}", word, os.path.basename(fp), meta)
+            yield _completion(f"@file:{fp}", word, name, meta)
 
     def get_completions(self, document, complete_event):
         text = document.text_before_cursor

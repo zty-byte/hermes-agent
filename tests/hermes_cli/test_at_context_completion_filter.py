@@ -41,8 +41,22 @@ def test_at_folder_only_yields_directories(tmp_path, monkeypatch):
     assert not any(t == "@folder:.env" for t in texts)
 
 
+def test_bare_query_offers_each_matching_folder_once(tmp_path, monkeypatch):
+    """The project scan returns files only, including multiple files under the same parent."""
+    monkeypatch.chdir(tmp_path)
+    pages = Path("data") / "pages"
+    files = ["draft.txt", str(pages / "one.txt"), str(pages / "two.txt"), "pages.txt"]
+    completer = SlashCommandCompleter()
+    monkeypatch.setattr(completer, "_get_project_files", lambda: files)
 
+    matches = list(completer._context_completions("@d"))
+    assert "@file:draft.txt" in [c.text for c in matches]
+    assert [c.display_text for c in matches if c.text == "@folder:data/"] == ["data/"]
 
+    # An exact folder name outranks a filename prefix within the same limit.
+    assert [c.text for c in completer._context_completions("@pages", limit=1)] == [
+        f"@folder:{pages}/"
+    ]
 
 
 def test_composed_query_finds_decomposed_names(tmp_path, monkeypatch):
